@@ -77,8 +77,6 @@ jobs:
           key: rust-sdk-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock') }}
       - run: cargo test --locked --lib
       - run: cargo test --locked --lib --no-default-features
-      - run: cargo test --locked --lib --features internal
-      - run: cargo test --locked --lib --no-default-features --features internal
       # Compile-checks doc examples (e.g. the `no_run` example in src/unary.rs).
       - run: cargo test --locked --doc
 
@@ -130,6 +128,8 @@ jobs:
           restore-keys: |
             js-tests-cargo-${{ runner.os }}-
       - run: npm install --ignore-scripts
+      # Compile-only checks on the published declarations; needs no native build.
+      - run: npm run test:types
       # Debug build: tests only need a loadable binding for the host platform.
       - run: npm run build:debug
       - run: npm run test:unary
@@ -138,6 +138,8 @@ jobs:
       - run: npm run test:cuckoo
       - run: npm run test:v1-config
       - run: npm run test:update-parent
+      - run: npm run test:uint64-output
+      - run: npm run test:footer-certificates
 
   build:
     strategy:

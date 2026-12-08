@@ -1,19 +1,92 @@
 // TypeScript declarations for Laserstream client
 import type { CommitmentLevel } from 'laserstream-core-proto-js/generated';
-
 import type { geyser } from 'laserstream-core-proto-js/generated';
+import type Long = require('long');
 
-// The generated package exports a namespace, not these top-level aliases.
-// Bind update outputs locally so callback/decoder types carry bank IDs.
-export type SubscribeUpdate = geyser.ISubscribeUpdate;
-export type SubscribeUpdateAccount = geyser.ISubscribeUpdateAccount;
-export type SubscribeUpdateAccountInfo = geyser.ISubscribeUpdateAccountInfo;
-export type SubscribeUpdateBlock = geyser.ISubscribeUpdateBlock;
-export type SubscribeUpdateSlot = geyser.ISubscribeUpdateSlot;
-export type SubscribeUpdateTransaction = geyser.ISubscribeUpdateTransaction;
-export type SubscribeUpdateTransactionStatus = geyser.ISubscribeUpdateTransactionStatus;
-export type SubscribeUpdateBlockMeta = geyser.ISubscribeUpdateBlockMeta;
-export type SubscribeUpdateEntry = geyser.ISubscribeUpdateEntry;
+// protobufjs declarations model uint64 fields as `number | Long`, but the
+// public decoder uses `longs: String` to preserve all 64 bits. Recursively map
+// generated message inputs to the values users actually receive at runtime.
+type DecodedProto<T> = [Extract<NonNullable<T>, Long>] extends [never]
+  ? T extends Uint8Array
+    ? T
+    : T extends readonly (infer U)[]
+      ? DecodedProto<U>[]
+      : T extends object
+        ? { [K in keyof T]: DecodedProto<T[K]> }
+        : T
+  : string | Extract<T, null | undefined>;
+
+type DecodedSubscribeUpdate = Omit<DecodedProto<geyser.ISubscribeUpdate>, 'createdAt'> & {
+  createdAt?: Date | null;
+};
+
+export type SubscribeUpdate = DecodedSubscribeUpdate;
+export type SubscribeUpdateAccount = DecodedProto<geyser.ISubscribeUpdateAccount>;
+export type SubscribeUpdateAccountInfo = DecodedProto<geyser.ISubscribeUpdateAccountInfo>;
+export type SubscribeUpdateBlock = DecodedProto<geyser.ISubscribeUpdateBlock>;
+export type SubscribeUpdateSlot = DecodedProto<geyser.ISubscribeUpdateSlot>;
+export type SubscribeUpdateTransaction = DecodedProto<geyser.ISubscribeUpdateTransaction>;
+export type SubscribeUpdateTransactionStatus = DecodedProto<geyser.ISubscribeUpdateTransactionStatus>;
+export type SubscribeUpdateBlockMeta = DecodedProto<geyser.ISubscribeUpdateBlockMeta>;
+export type SubscribeUpdateEntry = DecodedProto<geyser.ISubscribeUpdateEntry>;
+
+// Request inputs use the JavaScript shapes consumed by napi-src/client.rs, not
+// protobufjs' encoder shapes. In particular, native u64 fields are numbers and
+// memcmp bytes are base64 strings.
+export type SubscribeRequestFilterAccountsFilterMemcmp = Omit<
+  geyser.ISubscribeRequestFilterAccountsFilterMemcmp,
+  'offset' | 'bytes'
+> & {
+  offset?: number | null;
+  bytes?: string | null;
+};
+
+export type SubscribeRequestFilterAccountsFilterLamports = Omit<
+  geyser.ISubscribeRequestFilterAccountsFilterLamports,
+  'eq' | 'ne' | 'lt' | 'gt'
+> & {
+  eq?: number | null;
+  ne?: number | null;
+  lt?: number | null;
+  gt?: number | null;
+};
+
+export type SubscribeRequestFilterAccountsFilter = Omit<
+  geyser.ISubscribeRequestFilterAccountsFilter,
+  'memcmp' | 'datasize' | 'lamports'
+> & {
+  memcmp?: SubscribeRequestFilterAccountsFilterMemcmp | null;
+  datasize?: number | null;
+  lamports?: SubscribeRequestFilterAccountsFilterLamports | null;
+};
+
+export type SubscribeRequestFilterAccounts = Omit<geyser.ISubscribeRequestFilterAccounts, 'filters'> & {
+  filters?: SubscribeRequestFilterAccountsFilter[] | null;
+};
+
+export type SubscribeRequestAccountsDataSlice = Omit<
+  geyser.ISubscribeRequestAccountsDataSlice,
+  'offset' | 'length'
+> & {
+  offset?: number | null;
+  length?: number | null;
+};
+
+export type SubscribeRequest = Omit<
+  geyser.ISubscribeRequest,
+  'accounts' | 'accountsDataSlice' | 'fromSlot'
+> & {
+  accounts?: { [key: string]: SubscribeRequestFilterAccounts } | null;
+  accountsDataSlice?: SubscribeRequestAccountsDataSlice[] | null;
+  fromSlot?: number | null;
+};
+
+export type SubscribeRequestFilterSlots = geyser.ISubscribeRequestFilterSlots;
+export type SubscribeRequestFilterTransactions = geyser.ISubscribeRequestFilterTransactions;
+export type SubscribeRequestFilterBlocks = geyser.ISubscribeRequestFilterBlocks;
+export type SubscribeRequestFilterBlocksMeta = geyser.ISubscribeRequestFilterBlocksMeta;
+export type SubscribeRequestFilterEntry = geyser.ISubscribeRequestFilterEntry;
+export type SubscribeRequestPing = geyser.ISubscribeRequestPing;
 
 // Re-export gRPC types
 export { ChannelOptions } from '@grpc/grpc-js';
@@ -24,17 +97,6 @@ export {
   SubscribeUpdateTransactionInfo,
   SubscribeUpdatePing,
   SubscribeUpdatePong,
-  // Request types
-  SubscribeRequest,
-  SubscribeRequestFilterAccounts,
-  SubscribeRequestFilterAccountsFilter,
-  SubscribeRequestFilterSlots,
-  SubscribeRequestFilterTransactions,
-  SubscribeRequestFilterBlocks,
-  SubscribeRequestFilterBlocksMeta,
-  SubscribeRequestFilterEntry,
-  SubscribeRequestAccountsDataSlice,
-  SubscribeRequestPing,
   // Enums
   CommitmentLevel,
   SlotStatus,
@@ -179,7 +241,50 @@ export {
  */
 export type TokenAccountsFilterMode = 'none' | 'balanceChanged' | 'all';
 
-export interface SubscribeRequestFilterBlockFooter {}
+export interface SubscribeRequestFilterBlockFooter {
+  /** Include available certificates (proto field #1). Omitted or false sends footer metadata only. */
+  includeCertificates?: (boolean | null);
+}
+
+/** Encoding of {@link BlockFooterVotesAggregate.signature}. Readers reject kinds they do not know. */
+export declare const BlockFooterSignatureKind: {
+  /** 96 bytes. */
+  readonly COMPRESSED_BLS12_381_G2: 0;
+};
+export type BlockFooterSignatureKind =
+  (typeof BlockFooterSignatureKind)[keyof typeof BlockFooterSignatureKind];
+
+/** An aggregate signature over one vote, and the validators that signed it. */
+export interface BlockFooterVotesAggregate {
+  signatureKind: BlockFooterSignatureKind;
+  signature: Uint8Array | Buffer;
+  /** Merkle root of the block's last data shred, not the PoH blockhash. Empty for votes on a slot. */
+  blockId: Uint8Array | Buffer;
+  /** solana-signer-store bitmap, verbatim: version byte, u16 LE bit count, payload. */
+  signerBitmap: Uint8Array | Buffer;
+}
+
+/**
+ * Proves that the block is finalized. Slow finalization: `finalAggregate` signs a finalize vote on
+ * the slot and `notarAggregate` a notarize vote on the block. Fast: `finalAggregate` alone, on the block.
+ */
+export interface BlockFooterFinalCert {
+  slot: string;
+  finalAggregate?: (BlockFooterVotesAggregate | null);
+  notarAggregate?: (BlockFooterVotesAggregate | null);
+}
+
+/** Records the validators that voted skip on the slot. */
+export interface BlockFooterSkipRewardCert {
+  slot: string;
+  aggregate?: (BlockFooterVotesAggregate | null);
+}
+
+/** Records the validators that voted notarize on the slot's block. */
+export interface BlockFooterNotarRewardCert {
+  slot: string;
+  aggregate?: (BlockFooterVotesAggregate | null);
+}
 
 export interface SubscribeUpdateBlockFooter {
   slot: string;
@@ -187,6 +292,10 @@ export interface SubscribeUpdateBlockFooter {
   bankHash: Uint8Array | Buffer;
   blockProducerTimeNanos: string;
   blockUserAgent: Uint8Array | Buffer;
+  /** Sent only when the footer filter sets `includeCertificates`. */
+  blockFinalCert?: (BlockFooterFinalCert | null);
+  skipRewardCert?: (BlockFooterSkipRewardCert | null);
+  notarRewardCert?: (BlockFooterNotarRewardCert | null);
 }
 
 /**
@@ -234,6 +343,23 @@ declare module 'laserstream-core-proto-js/generated' {
     interface ISubscribeUpdateBlock { bankId?: (string | null); }
     interface ISubscribeUpdateBlockMeta { bankId?: (string | null); }
     interface ISubscribeUpdateEntry { bankId?: (string | null); }
+
+    // Accepted by JsAccountFilter in napi-src/client.rs but absent from the
+    // proto account filter, so declared here to keep existing callers compiling.
+    interface ISubscribeRequestFilterAccounts {
+      /** Not in the Helius docs; accepted by the native layer. */
+      accountInclude?: (string[] | null);
+      /** Not in the Helius docs; accepted by the native layer. */
+      accountExclude?: (string[] | null);
+      /** Not in the Helius docs; accepted by the native layer. */
+      accountRequired?: (string[] | null);
+      /**
+       * Compressed account (cuckoo) filter.
+       * Built client-side via {@link CompressedAccountFilterSet.insertIntoSubscribeRequest}.
+       */
+      cuckooAccountsFilter?: (import('./cuckoo').CuckooFilterProto | null);
+    }
+
     interface ISubscribeRequestFilterEntry {
       /**
        * Include {@link SubscribeUpdateEntryUpdateParent} updates (proto field #1).
