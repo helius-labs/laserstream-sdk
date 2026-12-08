@@ -5,8 +5,8 @@ High-performance gRPC client for streaming real-time Solana data. Built for deve
 ## 🚀 Key Features
 
 - **Auto Reconnection**: Robust reconnection with configurable retry limits  
-- **Slot Tracking**: Automatic replay from last processed slot on reconnect (no data loss)
-- **Historical Replay**: Backfill missed data up to 3000 slots (~20 minutes)
+- **Slot Tracking**: Resumes from the last processed slot on reconnect, and ends the stream with an error if that slot is no longer available instead of skipping ahead
+- **Historical Replay**: Backfill missed data from up to about 48 hours back; the oldest available slot varies by endpoint, so check it with `subscribeReplayInfo` (see the [historical replay docs](https://www.helius.dev/docs/laserstream/historical-replay))
 - **Channel Options**: Fine-tune gRPC performance, compression, timeouts, buffer sizes
 - **Stream Write**: Dynamic subscription updates without reconnecting
 - **Replay Control**: Enable/disable slot replay behavior for different use cases
