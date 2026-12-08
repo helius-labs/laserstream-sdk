@@ -138,11 +138,14 @@ func (c *Client) Ping(ctx context.Context, count int32) (*PongResponse, error) {
 // the smallest usable SubscribeRequest.FromSlot (FirstAvailable is nil if the
 // server reports no replay data).
 //
-// Call it right before subscribing with an explicit FromSlot (the value moves
-// forward as old data is evicted). A FromSlot below it may not be servable,
-// and the subscription can fail (e.g. OUT_OF_RANGE) instead of streaming.
-// Clamp with max(fromSlot, *FirstAvailable) and treat the skipped slots as
-// missed.
+// Call it on the endpoint you subscribe to, right before subscribing with an
+// explicit FromSlot (the value moves forward as old data is evicted). A
+// FromSlot below it fails with OUT_OF_RANGE, reported to the error callback,
+// instead of streaming. If fromSlot >= *FirstAvailable, keep it. If it is
+// below, slots fromSlot through *FirstAvailable-1 can't be replayed here:
+// report that range, and backfill it or explicitly accept the gap before
+// subscribing from *FirstAvailable. If FirstAvailable is nil, replay coverage
+// is unknown; report it rather than assuming any.
 //
 // It only reports this lower bound; it can't detect gaps in storage above it.
 // Despite the name, this is a single request/response call, not a stream.

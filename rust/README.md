@@ -89,10 +89,12 @@ let config = LaserstreamConfig::new(endpoint, api_key)
 let config = LaserstreamConfig::new(endpoint, api_key)
     .with_replay(false); // Potential data gaps
 
-// Enable replay (default) - resume from last processed slot  
+// Enable replay (default) - resume from the last tracked slot
 let config = LaserstreamConfig::new(endpoint, api_key)
-    .with_replay(true); // No data loss
+    .with_replay(true); // While that slot is in the replay window
 ```
+
+With replay enabled, a reconnect resumes from the last tracked slot. If the server rejects a `from_slot` with `OUT_OF_RANGE`, either yours or the resume slot after an outage longer than the replay window, the stream yields `Err(LaserstreamError::Status(status))` with the server's code and message (`Requested slot X is older than the oldest available slot Y. ...`) and then ends. The SDK does not drop `from_slot` and resume at the current slot. See [Picking a valid `from_slot`](#picking-a-valid-from_slot) for handling the gap.
 
 ### Intra-Slot Updates
 By default, confirmed and finalized subscriptions receive the last write of each account per slot. Intra-slot updates deliver every write instead. Enable them with `subscribe_with_options`.
@@ -352,13 +354,35 @@ let first_available = client.subscribe_replay_info().await?.first_available; // 
 
 `commitment: None` uses the server default. Every method returns the proto response type from `helius_laserstream::grpc`.
 
-**Picking a valid `from_slot`:** `subscribe_replay_info` returns the oldest slot the endpoint can replay from. A `from_slot` below it may not be servable, and the subscription can fail (e.g. `OUT_OF_RANGE`) instead of streaming. Clamp before subscribing, and treat the skipped slots as missed:
+### Picking a valid `from_slot`
+
+`subscribe_replay_info` returns the oldest slot the endpoint can replay from. Call it on the endpoint you subscribe to, right before subscribing: the value moves forward as old data is evicted. A `from_slot` below it fails with `OUT_OF_RANGE` (an `Err` item on the stream) instead of streaming.
 
 ```rust
-if let Some(first) = client.subscribe_replay_info().await?.first_available {
-    request.from_slot = request.from_slot.map(|s| s.max(first));
+use helius_laserstream::{LaserstreamClient, LaserstreamError};
+
+/// How much of `from_slot` onward the endpoint can replay.
+enum ReplayCheck {
+    /// Subscribe with `from_slot`.
+    Covered,
+    /// Slots in `missing` can't be replayed from this endpoint; replay starts at `floor`.
+    Gap { missing: std::ops::RangeInclusive<u64>, floor: u64 },
+    /// The endpoint reported no replay data, so coverage is unknown.
+    Unknown,
+}
+
+async fn check_replay(client: &LaserstreamClient, from_slot: u64) -> Result<ReplayCheck, LaserstreamError> {
+    Ok(match client.subscribe_replay_info().await?.first_available {
+        None => ReplayCheck::Unknown,
+        Some(floor) if from_slot >= floor => ReplayCheck::Covered,
+        Some(floor) => ReplayCheck::Gap { missing: from_slot..=floor - 1, floor },
+    })
 }
 ```
+
+- `Covered`: subscribe with your `from_slot`.
+- `Gap`: report `missing`, then backfill it from another source or record that you accept the gap, before you subscribe with `from_slot: Some(floor)`. Don't move a stored checkpoint past the gap without recording it.
+- `Unknown`: replay coverage is unknown. Report it, and decide whether to retry later or subscribe without `from_slot`, which also leaves a gap.
 
 This only reports the lower bound; it can't detect gaps in storage above it.
 

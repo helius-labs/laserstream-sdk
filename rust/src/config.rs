@@ -22,6 +22,8 @@ pub struct LaserstreamConfig {
     /// gRPC channel options
     pub channel_options: ChannelOptions,
     /// When true, enable replay on reconnects (uses from_slot and internal slot tracking).
+    /// A `from_slot` the server rejects with OUT_OF_RANGE (the request's, or the resume
+    /// slot on a reconnect) ends the stream with that status.
     /// When false, no replay - start from current slot on reconnects.
     /// Default: true
     pub replay: bool,

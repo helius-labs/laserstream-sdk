@@ -25,9 +25,17 @@ const SDK_NAME: &str = "laserstream-javascript";
 const SDK_VERSION: &str = env!("CARGO_PKG_VERSION");
 const INTRA_SLOT_UPDATES_HEADER: &str = "x-intra-slot-updates";
 
-/// OUT_OF_RANGE with intra-slot updates, whose retention is limited, ends the stream.
-fn is_terminal(intra_slot_updates: bool, error: &(dyn std::error::Error + Send + Sync + 'static)) -> bool {
-    intra_slot_updates
+/// OUT_OF_RANGE ends the stream when the request carried a `from_slot` (the
+/// caller's, or the SDK's resume slot after a reconnect): the slot is outside
+/// the replay window, and retrying, or dropping `from_slot` to resume at the
+/// tip, would skip the slots in between without telling the caller. It also
+/// ends the stream with intra-slot updates, whose retention is limited.
+fn is_terminal(
+    intra_slot_updates: bool,
+    requested_from_slot: bool,
+    error: &(dyn std::error::Error + Send + Sync + 'static),
+) -> bool {
+    (intra_slot_updates || requested_from_slot)
         && error
             .downcast_ref::<Status>()
             .is_some_and(|status| status.code() == laserstream_core_proto::tonic::Code::OutOfRange)
@@ -473,7 +481,7 @@ impl StreamInner {
                                 reconnect_attempts = 0;
                                 // Session ended gracefully, attempts reset
                             }
-                            Err(e) if is_terminal(intra_slot_updates, e.as_ref()) => {
+                            Err(e) if is_terminal(intra_slot_updates, request_snapshot.from_slot.is_some(), e.as_ref()) => {
                                 let _ = ts_callback.call(Err(napi::Error::from_reason(e.to_string())), ThreadsafeFunctionCallMode::Blocking);
                                 break;
                             }
@@ -520,9 +528,11 @@ impl StreamInner {
                             };
 
                             current_request.lock().from_slot = Some(from_slot);
-                        } else {
+                        } else if !replay {
                             current_request.lock().from_slot = None;
                         }
+                        // Nothing tracked yet: keep the caller's from_slot, so a retry
+                        // replays the requested range instead of starting at the tip.
 
                         // Fixed interval delay between reconnections
                         tokio::time::sleep(Duration::from_millis(FIXED_RECONNECT_INTERVAL_MS)).await;
@@ -793,6 +803,25 @@ impl StreamInner {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn out_of_range_is_terminal_when_the_request_carried_from_slot() {
+        use laserstream_core_proto::tonic::Code;
+        for intra_slot_updates in [false, true] {
+            for requested_from_slot in [false, true] {
+                for value in 1..=16 {
+                    let code = Code::from_i32(value);
+                    let error: Box<dyn std::error::Error + Send + Sync> =
+                        Box::new(Status::new(code, "test"));
+                    assert_eq!(
+                        is_terminal(intra_slot_updates, requested_from_slot, error.as_ref()),
+                        code == Code::OutOfRange && (intra_slot_updates || requested_from_slot),
+                        "{code:?} intra_slot_updates={intra_slot_updates} requested_from_slot={requested_from_slot}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn peek_update_type_detects_block_footer() {

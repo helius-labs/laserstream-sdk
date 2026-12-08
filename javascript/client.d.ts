@@ -121,6 +121,7 @@ export interface LaserstreamConfig {
   maxReconnectAttempts?: number;
   channelOptions?: ChannelOptions;
   // When true, enable replay on reconnects (uses fromSlot and internal slot tracking). When false, no replay.
+  // A fromSlot the server rejects with OUT_OF_RANGE (the request's, or the resume slot on a reconnect) ends the stream and is passed to onError.
   replay?: boolean;
   // When true, confirmed and finalized deliver every write of each bank. Retention is limited, so a fromSlot older than it fails with OUT_OF_RANGE. Default: false.
   intraSlotUpdates?: boolean;
@@ -185,12 +186,15 @@ export declare class LaserstreamClient {
    * Oldest slot this endpoint can replay from: the smallest usable `fromSlot`
    * (`firstAvailable` is undefined if the server reports no replay data).
    *
-   * Call it right before subscribing with an explicit `fromSlot` (the value
-   * moves forward as old data is evicted). A `fromSlot` below it may not be
-   * servable, and the subscription can fail (e.g. `OUT_OF_RANGE`) instead of
-   * streaming. Clamp with `Math.max(fromSlot, Number(firstAvailable))` and
-   * treat the skipped slots as missed. `firstAvailable` is a decimal string,
-   * but `fromSlot` in a subscribe request must be a number.
+   * Call it on the endpoint you subscribe to, right before subscribing with an
+   * explicit `fromSlot` (the value moves forward as old data is evicted). A
+   * `fromSlot` below it fails with `OUT_OF_RANGE`, passed to `onError`, instead
+   * of streaming. If `fromSlot >= firstAvailable`, keep it. If it is below,
+   * slots `fromSlot` through `firstAvailable - 1` can't be replayed here:
+   * report that range, and backfill it or explicitly accept the gap before
+   * subscribing from `firstAvailable`. If `firstAvailable` is undefined, replay
+   * coverage is unknown; report it rather than assuming any. `firstAvailable`
+   * is a decimal string, but `fromSlot` in a subscribe request must be a number.
    *
    * It only reports this lower bound; it can't detect gaps in storage above it.
    * Despite the name, this is a single request/response call, not a stream.

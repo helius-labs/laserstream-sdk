@@ -9,6 +9,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+const TRACKED_SLOT: u64 = 1000;
 const SLOT_TOO_OLD_MESSAGE: &str = "Requested slot 95 is older than the oldest available slot 100. Please request a more recent slot.";
 
 #[test]
@@ -41,16 +42,18 @@ fn update_parent_proto_is_available() {
 }
 
 #[test]
-fn only_opted_in_out_of_range_is_terminal() {
+fn out_of_range_is_terminal_with_from_slot_or_intra_slot_updates() {
     for opted_in in [false, true] {
         let options = SubscribeOptions::default().with_intra_slot_updates(opted_in);
-        for value in 1..=16 {
-            let code = Code::from_i32(value);
-            assert_eq!(
-                is_terminal_error(&options, &Status::new(code, "test")),
-                opted_in && code == Code::OutOfRange,
-                "{code:?}"
-            );
+        for requested_from_slot in [false, true] {
+            for value in 1..=16 {
+                let code = Code::from_i32(value);
+                assert_eq!(
+                    is_terminal_error(&options, requested_from_slot, &Status::new(code, "test")),
+                    (opted_in || requested_from_slot) && code == Code::OutOfRange,
+                    "{code:?} opted_in={opted_in} requested_from_slot={requested_from_slot}"
+                );
+            }
         }
     }
 }
@@ -111,10 +114,20 @@ async fn intra_slot_client_sends_only_the_intra_slot_header() {
 }
 
 #[tokio::test]
-async fn default_client_still_retries_out_of_range() {
+async fn default_client_stops_at_out_of_range_from_slot() {
     for reply in [Reply::InitialOutOfRange, Reply::StreamOutOfRange] {
         let server = TestServer::start(reply).await;
-        let (stream, _handle) = subscribe(server.config(), request());
+        let options = SubscribeOptions::default();
+        assert_terminal_with_config(&server, server.config(), options, Code::OutOfRange, 1, (None, None)).await;
+    }
+}
+
+#[tokio::test]
+async fn default_client_retries_out_of_range_without_from_slot() {
+    for reply in [Reply::InitialOutOfRange, Reply::StreamOutOfRange] {
+        let server = TestServer::start(reply).await;
+        let request = SubscribeRequest { from_slot: None, ..request() };
+        let (stream, _handle) = subscribe(server.config(), request);
         futures::pin_mut!(stream);
         assert!(tokio::time::timeout(Duration::from_secs(6), stream.next())
             .await
@@ -123,8 +136,35 @@ async fn default_client_still_retries_out_of_range() {
         assert_eq!(requests.len(), 2);
         assert!(requests
             .iter()
-            .all(|request| request.from_slot == Some(95) && request.headers() == (None, None)));
+            .all(|request| request.from_slot.is_none() && request.headers() == (None, None)));
     }
+}
+
+/// The resume slot the SDK picks after a disconnect can fall out of the replay
+/// window too, which ends the stream with the server's status.
+#[tokio::test]
+async fn reconnect_stops_at_out_of_range_resume_slot() {
+    let server = TestServer::start(Reply::SlotThenOutOfRange).await;
+    let request = SubscribeRequest { from_slot: None, ..request() };
+    let (stream, _handle) = subscribe(server.config(), request);
+    futures::pin_mut!(stream);
+    // The slot update itself is delivered before the disconnect.
+    let first = tokio::time::timeout(Duration::from_secs(2), stream.next()).await.unwrap();
+    assert!(matches!(first, Some(Ok(SubscribeUpdate { update_oneof: Some(UpdateOneof::Slot(_)), .. }))));
+    let next = tokio::time::timeout(Duration::from_secs(8), stream.next())
+        .await
+        .expect("OUT_OF_RANGE must surface without endless retries");
+    match next {
+        Some(Err(LaserstreamError::Status(status))) => {
+            assert_eq!(status.code(), Code::OutOfRange);
+            assert_eq!(status.message(), SLOT_TOO_OLD_MESSAGE);
+        }
+        other => panic!("expected terminal OutOfRange, got {other:?}"),
+    }
+    assert!(stream.next().await.is_none());
+    let from_slots: Vec<_> = server.requests.lock().unwrap().iter().map(|r| r.from_slot).collect();
+    // Default commitment is processed, which rewinds 31 slots from the tracked slot.
+    assert_eq!(from_slots, [None, Some(TRACKED_SLOT - 31)]);
 }
 
 #[tokio::test]
@@ -197,6 +237,8 @@ enum Reply {
     Data,
     Footer,
     TransientThenOutOfRange,
+    /// A slot update then UNAVAILABLE, then OUT_OF_RANGE on the reconnect.
+    SlotThenOutOfRange,
 }
 
 /// The `x-intra-slot-updates` and `x-disable-geyser-archive` header values.
@@ -255,6 +297,24 @@ impl geyser_server::Geyser for TestGeyser {
         };
         if matches!(self.reply, Reply::InitialOutOfRange) {
             return Err(Status::out_of_range(SLOT_TOO_OLD_MESSAGE));
+        }
+        if matches!(self.reply, Reply::SlotThenOutOfRange) {
+            let updates = if attempt == 1 {
+                vec![
+                    Ok(SubscribeUpdate {
+                        filters: vec!["slots".into()],
+                        update_oneof: Some(UpdateOneof::Slot(SubscribeUpdateSlot {
+                            slot: TRACKED_SLOT,
+                            ..Default::default()
+                        })),
+                        ..Default::default()
+                    }),
+                    Err(Status::unavailable("restart")),
+                ]
+            } else {
+                vec![Err(Status::out_of_range(SLOT_TOO_OLD_MESSAGE))]
+            };
+            return Ok(Response::new(Box::pin(futures::stream::iter(updates)) as Updates));
         }
         let update = match self.reply {
             Reply::StreamOutOfRange => Err(Status::out_of_range(SLOT_TOO_OLD_MESSAGE)),

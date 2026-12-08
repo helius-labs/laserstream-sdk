@@ -94,9 +94,11 @@ const config: LaserstreamConfig = {
   replay: false, // Potential data gaps
 };
 
-// Enable replay (default) - resume from last processed slot
-config.replay = true; // No data loss
+// Enable replay (default) - resume from the last tracked slot
+config.replay = true; // While that slot is in the replay window
 ```
+
+With replay enabled, a reconnect resumes from the last tracked slot. If the server rejects a `fromSlot` with `OUT_OF_RANGE`, either yours or the resume slot after an outage longer than the replay window, the stream ends and `onError` receives the error, whose message includes the server's (`Requested slot X is older than the oldest available slot Y. ...`). The SDK does not drop `fromSlot` and resume at the current slot. See [Picking a valid `fromSlot`](#picking-a-valid-fromslot) for handling the gap.
 
 ### Intra-Slot Updates
 By default, confirmed and finalized subscriptions receive the last write of each account per slot. Intra-slot updates deliver every write instead.
@@ -307,15 +309,31 @@ If you omit `commitment`, the server default is used. uint64 values (slots, heig
 
 Each call has a deadline of `timeoutMs` (default `30000`), which includes connecting if the connection isn't open yet, e.g. `new LaserstreamClient({ apiKey, endpoint, timeoutMs: 5000 })`. `close()` releases the connection; calls already in flight complete, and a later call opens a new connection.
 
-**Picking a valid `fromSlot`:** `subscribeReplayInfo()` returns the oldest slot the endpoint can replay from. A `fromSlot` below it may not be servable, and the subscription can fail (e.g. `OUT_OF_RANGE`) instead of streaming. Clamp before subscribing, and treat the skipped slots as missed:
+### Picking a valid `fromSlot`
+
+`subscribeReplayInfo()` returns the oldest slot the endpoint can replay from. Call it on the endpoint you subscribe to, right before subscribing: the value moves forward as old data is evicted. A `fromSlot` below it fails with `OUT_OF_RANGE` (passed to `onError`) instead of streaming.
 
 ```typescript
-const { firstAvailable } = await client.subscribeReplayInfo();
-if (firstAvailable !== undefined && request.fromSlot !== undefined) {
+import { LaserstreamClient } from 'helius-laserstream';
+
+type ReplayCheck =
+  | { status: 'covered' } // keep fromSlot
+  | { status: 'gap'; missing: [number, number]; floor: number }
+  | { status: 'unknown' }; // the endpoint reported no replay data
+
+async function checkReplay(client: LaserstreamClient, fromSlot: number): Promise<ReplayCheck> {
+  const { firstAvailable } = await client.subscribeReplayInfo();
+  if (firstAvailable === undefined) return { status: 'unknown' };
   // firstAvailable is a decimal string, but fromSlot must be a number.
-  request.fromSlot = Math.max(request.fromSlot, Number(firstAvailable));
+  const floor = Number(firstAvailable);
+  if (fromSlot >= floor) return { status: 'covered' };
+  return { status: 'gap', missing: [fromSlot, floor - 1], floor };
 }
 ```
+
+- `covered`: subscribe with your `fromSlot`.
+- `gap`: slots `missing[0]` through `missing[1]` can't be replayed from this endpoint. Report that range, then backfill it from another source or record that you accept the gap, before you subscribe with `fromSlot: floor`. Don't move a stored checkpoint past the gap without recording it.
+- `unknown`: replay coverage is unknown. Report it, and decide whether to retry later or subscribe without `fromSlot`, which also leaves a gap.
 
 This only reports the lower bound; it can't detect gaps in storage above it.
 

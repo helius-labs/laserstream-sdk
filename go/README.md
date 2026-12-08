@@ -98,15 +98,15 @@ config := laserstream.LaserstreamConfig{
 ### Replay Control
 ```go
 // Disable replay - start from current slot on reconnect
-config := laserstream.LaserstreamConfig{
-    Endpoint: endpoint,
-    APIKey:   apiKey,
-    Replay:   false, // Potential data gaps
-}
+replay := false
+config := laserstream.NewLaserstreamConfig(endpoint, apiKey)
+config.Replay = &replay // Potential data gaps
 
-// Enable replay (default) - resume from last processed slot
-config.Replay = true // No data loss
+// Enable replay (default) - resume from the last tracked slot
+config = laserstream.NewLaserstreamConfig(endpoint, apiKey) // While that slot is in the replay window
 ```
+
+With replay enabled, a reconnect resumes from the last tracked slot. If the server rejects a `FromSlot` with `OUT_OF_RANGE`, either yours or the resume slot after an outage longer than the replay window, the stream ends and the error callback receives the error: `status.Code(err) == codes.OutOfRange`, and its message includes the server's (`Requested slot X is older than the oldest available slot Y. ...`). The SDK does not drop `FromSlot` and resume at the current slot. See [Picking a valid `FromSlot`](#picking-a-valid-fromslot) for handling the gap.
 
 ### Intra-Slot Updates
 By default, confirmed and finalized subscriptions receive the last write of each account per slot. Intra-slot updates deliver every write instead.
@@ -298,14 +298,34 @@ replay, err := client.SubscribeReplayInfo(ctx)                          // *repl
 
 If `ctx` has no deadline, a default of `laserstream.DefaultUnaryTimeout` (30s) is applied.
 
-**Picking a valid `FromSlot`:** `SubscribeReplayInfo` returns the oldest slot the endpoint can replay from. A `FromSlot` below it may not be servable, and the subscription can fail (e.g. `OUT_OF_RANGE`) instead of streaming. Clamp before subscribing, and treat the skipped slots as missed:
+### Picking a valid `FromSlot`
+
+`SubscribeReplayInfo` returns the oldest slot the endpoint can replay from. Call it on the endpoint you subscribe to, right before subscribing: the value moves forward as old data is evicted. A `FromSlot` below it fails with `OUT_OF_RANGE` (reported to the error callback) instead of streaming.
 
 ```go
-if info, err := client.SubscribeReplayInfo(ctx); err == nil && info.FirstAvailable != nil &&
-	req.FromSlot != nil && *req.FromSlot < *info.FirstAvailable {
-	req.FromSlot = info.FirstAvailable
+// ReplayCheck says how much of fromSlot onward the endpoint can replay.
+type ReplayCheck struct {
+	Known  bool   // false: the endpoint reported no replay data, so coverage is unknown
+	Floor  uint64 // oldest replayable slot
+	HasGap bool   // true: slots fromSlot..Floor-1 can't be replayed from this endpoint
+}
+
+func checkReplay(ctx context.Context, client *laserstream.Client, fromSlot uint64) (ReplayCheck, error) {
+	info, err := client.SubscribeReplayInfo(ctx)
+	if err != nil {
+		return ReplayCheck{}, err
+	}
+	if info.FirstAvailable == nil {
+		return ReplayCheck{}, nil
+	}
+	floor := *info.FirstAvailable
+	return ReplayCheck{Known: true, Floor: floor, HasGap: fromSlot < floor}, nil
 }
 ```
+
+- Known, no gap: subscribe with your `FromSlot`.
+- `HasGap`: slots `fromSlot` through `Floor-1` can't be replayed from this endpoint. Report that range, then backfill it from another source or record that you accept the gap, before you subscribe with `FromSlot` set to `Floor`. Don't move a stored checkpoint past the gap without recording it.
+- Not `Known`: replay coverage is unknown. Report it, and decide whether to retry later or subscribe without `FromSlot`, which also leaves a gap.
 
 This only reports the lower bound; it can't detect gaps in storage above it.
 
