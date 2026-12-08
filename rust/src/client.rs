@@ -25,8 +25,14 @@ const SDK_NAME: &str = "laserstream-rust";
 const SDK_VERSION: &str = env!("CARGO_PKG_VERSION");
 const INTRA_SLOT_UPDATES_HEADER: &str = "x-intra-slot-updates";
 
-fn is_terminal_error(options: &SubscribeOptions, status: &Status) -> bool {
-    options.intra_slot_updates && status.code() == laserstream_core_proto::tonic::Code::OutOfRange
+/// OUT_OF_RANGE ends the stream when the request carried a `from_slot` (the
+/// caller's, or the SDK's resume slot after a reconnect): the slot is outside
+/// the replay window, and retrying it until the attempts run out hides the
+/// server's error. It also ends the stream with intra-slot updates, whose
+/// retention is limited.
+fn is_terminal_error(options: &SubscribeOptions, requested_from_slot: bool, status: &Status) -> bool {
+    (options.intra_slot_updates || requested_from_slot)
+        && status.code() == laserstream_core_proto::tonic::Code::OutOfRange
 }
 
 fn footer_resume_slot(update: &SubscribeUpdate) -> Option<u64> {
@@ -170,6 +176,7 @@ pub fn subscribe_with_options(
             }
 
             let attempt_request = current_request.clone();
+            let requested_from_slot = attempt_request.from_slot.is_some();
 
             match connect_and_subscribe_once(&config, &options, attempt_request, api_key_string.clone()).await {
                 Ok((sender, stream)) => {
@@ -249,7 +256,7 @@ pub fn subscribe_with_options(
                                             }
                                         }
                                         Err(status) => {
-                                            if is_terminal_error(&options, &status) {
+                                            if is_terminal_error(&options, requested_from_slot, &status) {
                                                 yield Err(LaserstreamError::Status(status));
                                                 return;
                                             }
@@ -287,7 +294,7 @@ pub fn subscribe_with_options(
                     }
                 }
                 Err(err) => {
-                    if is_terminal_error(&options, &err) {
+                    if is_terminal_error(&options, requested_from_slot, &err) {
                         yield Err(LaserstreamError::Status(err));
                         return;
                     }
@@ -424,7 +431,8 @@ async fn connect_and_subscribe_once(
         .subscribe(subscribe_rx)
         .await
         .map_err(|status| {
-            if options.intra_slot_updates {
+            // Keep OUT_OF_RANGE as is, so it can end the stream with the server's status.
+            if options.intra_slot_updates || status.code() == laserstream_core_proto::tonic::Code::OutOfRange {
                 return status;
             }
             Status::internal(format!("Subscription failed: {}", status))

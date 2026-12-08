@@ -82,7 +82,7 @@ type LaserstreamConfig struct {
 	APIKey               string
 	MaxReconnectAttempts *int            // nil uses default (240 attempts)
 	ChannelOptions       *ChannelOptions // nil uses defaults
-	Replay               *bool           // nil => default true; set to pointer false to disable
+	Replay               *bool           // nil => default true; set to pointer false to disable. A FromSlot rejected with OUT_OF_RANGE (the request's, or the resume slot on a reconnect) ends the stream via the error callback
 	IntraSlotUpdates     bool            // every write of each bank at confirmed/finalized; retention is limited, so OUT_OF_RANGE is returned without retrying
 }
 
@@ -165,10 +165,14 @@ func NewClient(config LaserstreamConfig) *Client {
 	}
 }
 
-// isTerminal reports whether err ends the subscription instead of reconnecting: OUT_OF_RANGE with intra-slot updates, whose retention is limited.
-func (c *Client) isTerminal(err error) bool {
-	st, ok := status.FromError(err)
-	return ok && c.config.IntraSlotUpdates && st.Code() == codes.OutOfRange
+// isTerminal reports whether err ends the subscription instead of reconnecting.
+// OUT_OF_RANGE is terminal when the request carried a FromSlot (the caller's, or
+// the SDK's resume slot after a reconnect): the slot is outside the replay window,
+// and retrying, or dropping FromSlot to resume at the tip, would skip the slots in
+// between without telling the caller. It is also terminal with intra-slot updates,
+// whose retention is limited.
+func (c *Client) isTerminal(err error, requestedFromSlot bool) bool {
+	return status.Code(err) == codes.OutOfRange && (c.config.IntraSlotUpdates || requestedFromSlot)
 }
 
 // isReplayEnabled returns the effective replay setting
@@ -312,10 +316,13 @@ func (c *Client) streamLoop(ctx context.Context) {
 		atomic.StoreUint64(&c.madeProgress, 0)
 
 		// Attempt connection and streaming
+		c.mu.RLock()
+		requestedFromSlot := c.originalRequest.FromSlot != nil
+		c.mu.RUnlock()
 		err := c.connectAndStream(ctx)
 
 		if err != nil {
-			if c.isTerminal(err) {
+			if c.isTerminal(err, requestedFromSlot) {
 				if c.errorCallback != nil {
 					c.errorCallback(err)
 				}
@@ -645,9 +652,9 @@ func (c *Client) updateRequestForReconnection() {
 		}
 
 		c.originalRequest.FromSlot = &fromSlot
-	} else {
-		c.originalRequest.FromSlot = nil
 	}
+	// Nothing tracked yet: keep the caller's FromSlot, so a retry replays the
+	// requested range instead of starting at the tip.
 }
 
 // connect establishes a gRPC connection

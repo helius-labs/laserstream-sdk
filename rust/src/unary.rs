@@ -108,11 +108,14 @@ impl LaserstreamClient {
     /// `SubscribeRequest::from_slot` (`first_available` is `None` if the
     /// server reports no replay data).
     ///
-    /// Call it right before subscribing with an explicit `from_slot` (the value
-    /// moves forward as old data is evicted). A `from_slot` below it may not be
-    /// servable, and the subscription can fail (e.g. `OUT_OF_RANGE`) instead of
-    /// streaming. Clamp with `from_slot.max(first_available)` and treat the
-    /// skipped slots as missed.
+    /// Call it on the endpoint you subscribe to, right before subscribing with
+    /// an explicit `from_slot` (the value moves forward as old data is
+    /// evicted). A `from_slot` below it fails with `OUT_OF_RANGE`, yielded as
+    /// an `Err` that ends the stream. If `from_slot >= first_available`, keep
+    /// it. If it is below, slots `from_slot..first_available` can't be replayed
+    /// here: report that range, and backfill it or explicitly accept the gap
+    /// before subscribing from `first_available`. If `first_available` is
+    /// `None`, replay coverage is unknown; report it rather than assuming any.
     ///
     /// It only reports this lower bound; it can't detect gaps in storage above
     /// it. Despite the name, this is a single request/response call, not a stream.

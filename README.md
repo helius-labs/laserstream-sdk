@@ -57,8 +57,8 @@ Control data consistency vs. performance:
 
 **Replay Enabled (Default)**:
 - Tracks processed slots internally
-- On reconnect, resumes from last processed slot
-- Guarantees no data loss during disconnections
+- On reconnect, resumes from the last tracked slot, as long as that slot is still in the endpoint's replay window
+- If the server rejects a `from_slot` with `OUT_OF_RANGE` (your own, or the resume slot after an outage longer than the replay window), the SDK ends the stream and reports the error instead of resuming at the current slot: the error callback in TypeScript and Go, an `Err` item in Rust
 - Slightly higher memory usage for slot tracking
 
 **Replay Disabled**:
@@ -70,7 +70,7 @@ Control data consistency vs. performance:
 ### Unary RPCs
 All SDKs also expose the Geyser request/response RPCs: `getSlot`, `getBlockHeight`, `getLatestBlockhash`, `isBlockhashValid`, `getVersion`, `ping` and `subscribeReplayInfo`. Rust and TypeScript provide them on a `LaserstreamClient`; in Go they are methods on `Client`. See each SDK's README.
 
-Use `subscribeReplayInfo` to find the oldest slot an endpoint can replay from before subscribing with `from_slot`. A `from_slot` below it may fail (e.g. `OUT_OF_RANGE`) instead of streaming.
+Use `subscribeReplayInfo` to find the oldest slot an endpoint can replay from before subscribing with `from_slot`. A `from_slot` below it fails with `OUT_OF_RANGE`, which ends the stream with an error. When it is below, report the missing slots and backfill them or accept the gap before you resume from the oldest available slot; each SDK's README shows how.
 
 ### Stream Write
 Dynamically update subscriptions without reconnecting:
