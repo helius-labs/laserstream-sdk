@@ -1,7 +1,13 @@
 // TypeScript declarations for Laserstream client
-import type { CommitmentLevel } from 'laserstream-core-proto-js/generated';
 import type { geyser } from 'laserstream-core-proto-js/generated';
 import type Long = require('long');
+
+// Mirrors the enum exported at runtime by the native binding (`./index`).
+export declare enum CommitmentLevel {
+  PROCESSED = 0,
+  CONFIRMED = 1,
+  FINALIZED = 2,
+}
 
 // protobufjs declarations model uint64 fields as `number | Long`, but the
 // public decoder uses `longs: String` to preserve all 64 bits. Recursively map
@@ -91,16 +97,13 @@ export type SubscribeRequestPing = geyser.ISubscribeRequestPing;
 // Re-export gRPC types
 export { ChannelOptions } from '@grpc/grpc-js';
 
-// Re-export all proto types from laserstream-core-proto-js
-export {
-  // Regular subscription types
-  SubscribeUpdateTransactionInfo,
-  SubscribeUpdatePing,
-  SubscribeUpdatePong,
-  // Enums
-  CommitmentLevel,
-  SlotStatus,
-} from 'laserstream-core-proto-js/generated';
+// Proto types from laserstream-core-proto-js. The generated module only
+// exports the `geyser` namespace, so alias the types instead of re-exporting
+// names it does not have at the top level.
+export type SubscribeUpdateTransactionInfo = geyser.SubscribeUpdateTransactionInfo;
+export type SubscribeUpdatePing = geyser.SubscribeUpdatePing;
+export type SubscribeUpdatePong = geyser.SubscribeUpdatePong;
+export type SlotStatus = geyser.SlotStatus;
 
 // ============================================================================
 // Compression and Configuration
