@@ -127,6 +127,29 @@ check('remove round-trips (Set + dirty flag)', () => {
   assert.ok(s.takeDirty());
 });
 
+check('Kit addresses and account update bytes identify the same tracked key', () => {
+  const decoder = require('@solana/kit').getAddressDecoder();
+  const tracked = new CompressedAccountFilterSet(100);
+  for (let zeros = 0; zeros <= 32; zeros++) {
+    const bytes = pubkey(7).fill(0, 0, zeros);
+    const address = decoder.decode(bytes);
+    assert.ok(tracked.insert(address));
+    assert.ok(tracked.contains(bytes));
+    assert.strictEqual(tracked.insert(bytes), false);
+    assert.ok(tracked.remove(bytes));
+    assert.ok(!tracked.contains(address));
+  }
+});
+
+check('all-ones base58 addresses must encode exactly 32 zero bytes', () => {
+  const tracked = new CompressedAccountFilterSet(100);
+  for (const length of [31, 33]) {
+    assert.throws(() => tracked.insert('1'.repeat(length)), /pubkey must be 32 bytes/);
+  }
+  assert.ok(tracked.insert('11111111111111111111111111111111'));
+  assert.ok(tracked.contains(new Uint8Array(32)));
+});
+
 check('base58 input parity with raw-bytes input', () => {
   // base58 of pubkey(7) computed independently
   const bs58 = require('bs58');

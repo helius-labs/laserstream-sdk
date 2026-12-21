@@ -1,3 +1,4 @@
+import { address, getAddressDecoder } from '@solana/kit';
 import {
   subscribe,
   CommitmentLevel,
@@ -14,27 +15,30 @@ async function main() {
 
   // The accounts you want to track.
   const addresses = [
-    'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', // USDC
-    'So11111111111111111111111111111111111111112',  // wSOL
+    address('EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'), // USDC
+    address('So11111111111111111111111111111111111111112'),  // wSOL
   ];
 
   // Build a compact cuckoo filter instead of sending the full pubkey list.
   // Size capacity for your peak tracked-set size.
   const tracked = new CompressedAccountFilterSet(1_000_000);
-  for (const address of addresses) {
-    tracked.insert(address);
+  for (const key of addresses) {
+    tracked.insert(key);
   }
 
   // Attach the filter to the request (no explicit account list needed).
   const request: any = { accounts: {}, commitment: CommitmentLevel.PROCESSED };
   tracked.insertIntoSubscribeRequest(request, 'tracked-accounts');
 
+  const decoder = getAddressDecoder();
   const stream = await subscribe(
     config,
     request,
     async (update: SubscribeUpdate) => {
-      // cuckoo filters have <1% false positives; re-check with tracked.contains(pubkey) if you need exactness
-      console.log('account update:', update.account);
+      // Filter out false positives using the raw key before decoding for display.
+      const key = update.account?.account?.pubkey;
+      if (!key || !tracked.contains(key)) return;
+      console.log('account update:', decoder.decode(key), update.account);
     },
     (error: Error) => {
       console.error('Stream error:', error);

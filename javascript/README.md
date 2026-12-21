@@ -597,6 +597,11 @@ Both runtimes support Node-API (NAPI) bindings natively.
 - Node.js 16.0.0 or later
 - Valid Laserstream API key
 
+The [cuckoo account example](./examples/cuckoo-account-sub.ts) and its address
+interoperability tests use Solana Kit and require Node.js 20.18 or later.
+Kit is a development dependency. Applications can pass a Kit address directly
+to the filter and check incoming public keys as raw bytes.
+
 ## Examples Directory
 
 See [`./examples/`](./examples/) for complete working examples:
