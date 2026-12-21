@@ -114,7 +114,7 @@
   },
   "devDependencies": {
     "@napi-rs/cli": "^2.18.4",
-    "@solana/web3.js": "^1.98.2",
+    "@solana/kit": "^8.7.0",
     "@types/bs58": "^5.0.0",
     "@types/node": "^20.0.0",
     "@types/node-fetch": "^2.6.12",

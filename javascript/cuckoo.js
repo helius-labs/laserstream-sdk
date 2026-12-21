@@ -100,7 +100,8 @@ const BASE58_MAP = (() => {
 })();
 
 function base58Decode(str) {
-  const bytes = [0];
+  // Each leading base58 "1" adds a zero byte below, so start with no digits.
+  const bytes = [];
   for (let i = 0; i < str.length; i++) {
     const val = BASE58_MAP[str[i]];
     if (val === undefined) throw new Error(`Invalid base58 character '${str[i]}'`);
