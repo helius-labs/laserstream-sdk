@@ -675,6 +675,27 @@ func (c *Client) connect(ctx context.Context) error {
 	return nil
 }
 
+// keepaliveParams resolves gRPC client keepalive parameters from ChannelOptions,
+// preserving the default PermitWithoutStream=true when ChannelOptions is nil.
+func keepaliveParams(channelOpts *ChannelOptions) keepalive.ClientParameters {
+	params := keepalive.ClientParameters{
+		Time:                30 * time.Second,
+		Timeout:             5 * time.Second,
+		PermitWithoutStream: true,
+	}
+	if channelOpts == nil {
+		return params
+	}
+	if channelOpts.KeepaliveTimeSecs > 0 {
+		params.Time = time.Duration(channelOpts.KeepaliveTimeSecs) * time.Second
+	}
+	if channelOpts.KeepaliveTimeoutSecs > 0 {
+		params.Timeout = time.Duration(channelOpts.KeepaliveTimeoutSecs) * time.Second
+	}
+	params.PermitWithoutStream = channelOpts.PermitWithoutStream
+	return params
+}
+
 // dialConfig resolves the dial target and gRPC dial options (TLS, keepalive,
 // message sizes, window/buffer sizes) from the config. Shared by the
 // streaming and unary connections.
@@ -730,23 +751,7 @@ func dialConfig(config LaserstreamConfig) (string, []grpc.DialOption, error) {
 	}
 
 	// Keepalive parameters
-	keepaliveTime := 30 * time.Second
-	keepaliveTimeout := 5 * time.Second
-	permitWithoutStream := true
-
-	if channelOpts.KeepaliveTimeSecs > 0 {
-		keepaliveTime = time.Duration(channelOpts.KeepaliveTimeSecs) * time.Second
-	}
-	if channelOpts.KeepaliveTimeoutSecs > 0 {
-		keepaliveTimeout = time.Duration(channelOpts.KeepaliveTimeoutSecs) * time.Second
-	}
-	permitWithoutStream = channelOpts.PermitWithoutStream
-
-	opts = append(opts, grpc.WithKeepaliveParams(keepalive.ClientParameters{
-		Time:                keepaliveTime,
-		Timeout:             keepaliveTimeout,
-		PermitWithoutStream: permitWithoutStream,
-	}))
+	opts = append(opts, grpc.WithKeepaliveParams(keepaliveParams(config.ChannelOptions)))
 
 	// Message size limits
 	maxRecvMsgSize := 1024 * 1024 * 1024 // 1GB default
