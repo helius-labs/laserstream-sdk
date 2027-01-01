@@ -118,18 +118,30 @@ type ErrorCallback func(err error)
 
 // Client manages the connection and subscription to Laserstream.
 type Client struct {
+	config       LaserstreamConfig
+	mu           sync.RWMutex
+	subscription *clientSubscription // nil when not subscribed
+
+	// Unary RPC connection (see unary.go). Separate from the subscription's conn
+	// because the streaming connection is torn down and re-dialed on every reconnect.
+	unaryMu   sync.Mutex
+	unaryConn *grpc.ClientConn
+}
+
+// clientSubscription holds the state of one Subscribe call across its reconnects. Each call
+// gets its own, so a stream loop that outlives Unsubscribe or Close cannot touch the next one.
+type clientSubscription struct {
+	// Enhanced slot tracking. First in the struct to stay 64-bit aligned for atomic access.
+	trackedSlot  uint64
+	madeProgress uint64 // atomic bool (0/1)
+
 	config        LaserstreamConfig
 	conn          *grpc.ClientConn
 	stream        pb.Geyser_SubscribeClient
 	mu            sync.RWMutex
 	cancel        context.CancelFunc
-	running       bool
 	dataCallback  DataCallback
 	errorCallback ErrorCallback
-
-	// Enhanced slot tracking
-	trackedSlot  uint64
-	madeProgress uint64 // atomic bool (0/1)
 
 	// Request management
 	originalRequest   *SubscribeRequest
@@ -139,11 +151,6 @@ type Client struct {
 	// Bidirectional streaming support
 	writeChan     chan *SubscribeRequest
 	writeStopChan chan struct{}
-
-	// Unary RPC connection (see unary.go). Separate from conn because the
-	// streaming connection is torn down and re-dialed on every reconnect.
-	unaryMu   sync.Mutex
-	unaryConn *grpc.ClientConn
 }
 
 // NewLaserstreamConfig creates a new LaserstreamConfig with default values.
@@ -158,11 +165,7 @@ func NewLaserstreamConfig(endpoint, apiKey string) LaserstreamConfig {
 
 // NewClient creates a new Laserstream client instance.
 func NewClient(config LaserstreamConfig) *Client {
-	return &Client{
-		config:        config,
-		writeChan:     make(chan *SubscribeRequest, 100),
-		writeStopChan: make(chan struct{}),
-	}
+	return &Client{config: config}
 }
 
 // isTerminal reports whether err ends the subscription instead of reconnecting.
@@ -171,12 +174,12 @@ func NewClient(config LaserstreamConfig) *Client {
 // and retrying, or dropping FromSlot to resume at the tip, would skip the slots in
 // between without telling the caller. It is also terminal with intra-slot updates,
 // whose retention is limited.
-func (c *Client) isTerminal(err error, requestedFromSlot bool) bool {
+func (c *clientSubscription) isTerminal(err error, requestedFromSlot bool) bool {
 	return status.Code(err) == codes.OutOfRange && (c.config.IntraSlotUpdates || requestedFromSlot)
 }
 
 // isReplayEnabled returns the effective replay setting
-func (c *Client) isReplayEnabled() bool {
+func (c *clientSubscription) isReplayEnabled() bool {
 	if c.config.Replay == nil {
 		return true
 	}
@@ -194,50 +197,64 @@ func (c *Client) SubscribeWithContext(
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	if c.running {
+	if c.subscription != nil {
 		return fmt.Errorf("client is already subscribed")
 	}
 
-	// Clone the original request
-	c.originalRequest = proto.Clone(req).(*SubscribeRequest)
-	c.dataCallback = dataCallback
-	c.errorCallback = errorCallback
+	sub := &clientSubscription{
+		config:          c.config,
+		originalRequest: proto.Clone(req).(*SubscribeRequest),
+		dataCallback:    dataCallback,
+		errorCallback:   errorCallback,
+		writeChan:       make(chan *SubscribeRequest, 100),
+		writeStopChan:   make(chan struct{}),
+	}
 
 	// Extract commitment level for reconnection logic
-	c.commitmentLevel = CommitmentProcessed
+	sub.commitmentLevel = CommitmentProcessed
 	if req.Commitment != nil {
-		c.commitmentLevel = int32(*req.Commitment)
+		sub.commitmentLevel = int32(*req.Commitment)
 	}
 
 	// Generate unique internal slot subscription ID
-	c.internalSlotSubID = fmt.Sprintf("__internal_slot_tracker_%s", strings.ReplaceAll(uuid.New().String(), "-", "")[:8])
+	sub.internalSlotSubID = fmt.Sprintf("__internal_slot_tracker_%s", strings.ReplaceAll(uuid.New().String(), "-", "")[:8])
 
 	// Add internal slot subscription for tracking only when replay is enabled
-	if c.isReplayEnabled() {
-		if c.originalRequest.Slots == nil {
-			c.originalRequest.Slots = make(map[string]*SubscribeRequestFilterSlots)
+	if sub.isReplayEnabled() {
+		if sub.originalRequest.Slots == nil {
+			sub.originalRequest.Slots = make(map[string]*SubscribeRequestFilterSlots)
 		}
 
 		filterByCommitment := true
 		interslotUpdates := false
-		c.originalRequest.Slots[c.internalSlotSubID] = &SubscribeRequestFilterSlots{
+		sub.originalRequest.Slots[sub.internalSlotSubID] = &SubscribeRequestFilterSlots{
 			FilterByCommitment: &filterByCommitment,
 			InterslotUpdates:   &interslotUpdates,
 		}
 	}
 
 	// Clear any user-provided FromSlot if replay is disabled
-	if !c.isReplayEnabled() {
-		c.originalRequest.FromSlot = nil
+	if !sub.isReplayEnabled() {
+		sub.originalRequest.FromSlot = nil
 	}
 
 	// Derive a cancelable child context so Close()/Unsubscribe() remain effective
 	ctx, cancel := context.WithCancel(ctx)
-	c.cancel = cancel
-	c.running = true
+	sub.cancel = cancel
+	c.subscription = sub
 
 	// Start the connection and streaming loop
-	go c.streamLoop(ctx)
+	go func() {
+		defer cancel()
+		sub.streamLoop(ctx)
+
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		// A newer subscription may have taken its place
+		if c.subscription == sub {
+			c.subscription = nil
+		}
+	}()
 
 	return nil
 }
@@ -256,14 +273,14 @@ func (c *Client) Subscribe(
 // This allows dynamic modification of the subscription filters.
 func (c *Client) Write(req *SubscribeRequest) error {
 	c.mu.RLock()
-	if !c.running {
-		c.mu.RUnlock()
+	sub := c.subscription
+	c.mu.RUnlock()
+	if sub == nil {
 		return fmt.Errorf("client is not connected")
 	}
-	c.mu.RUnlock()
 
 	select {
-	case c.writeChan <- req:
+	case sub.writeChan <- req:
 		return nil
 	case <-time.After(5 * time.Second):
 		return fmt.Errorf("write timeout: channel full")
@@ -275,25 +292,18 @@ func (c *Client) Close() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	if c.cancel != nil {
-		c.cancel()
-		c.cancel = nil
+	if c.subscription != nil {
+		c.subscription.cancel()
+		c.subscription.cleanup()
+		c.subscription = nil
 	}
-
-	c.cleanup()
-	c.running = false
 
 	c.closeUnary()
 }
 
 // streamLoop handles the main streaming logic with enhanced reconnection
-func (c *Client) streamLoop(ctx context.Context) {
-	defer func() {
-		c.mu.Lock()
-		c.cleanup()
-		c.running = false
-		c.mu.Unlock()
-	}()
+func (c *clientSubscription) streamLoop(ctx context.Context) {
+	defer c.cleanup()
 
 	reconnectAttempts := uint32(0)
 
@@ -368,14 +378,15 @@ func (c *Client) streamLoop(ctx context.Context) {
 }
 
 // connectAndStream establishes connection and handles streaming
-func (c *Client) connectAndStream(ctx context.Context) error {
+func (c *clientSubscription) connectAndStream(ctx context.Context) error {
 	// Connect to gRPC service
-	if err := c.connect(ctx); err != nil {
+	conn, err := c.connect(ctx)
+	if err != nil {
 		return fmt.Errorf("failed to connect: %w", err)
 	}
 
 	// Create gRPC client and stream
-	geyserClient := pb.NewGeyserClient(c.conn)
+	geyserClient := pb.NewGeyserClient(conn)
 
 	streamCtx := ctx
 	// Create metadata with SDK information and API key
@@ -413,7 +424,7 @@ func (c *Client) connectAndStream(ctx context.Context) error {
 }
 
 // handleStream processes messages from the stream
-func (c *Client) handleStream(ctx context.Context, stream pb.Geyser_SubscribeClient) error {
+func (c *clientSubscription) handleStream(ctx context.Context, stream pb.Geyser_SubscribeClient) error {
 	// All Send() calls go through a single goroutine to avoid concurrent
 	// stream.Send() which is not safe on gRPC bidirectional streams.
 	sendChan := make(chan *SubscribeRequest, 100)
@@ -572,7 +583,7 @@ func (c *Client) handleStream(ctx context.Context, stream pb.Geyser_SubscribeCli
 // mergeSubscribeRequest replaces the subscription fields in originalRequest with
 // the write request, preserving the internal slot tracker and from_slot.
 // This ensures writes survive reconnection, matching JS/Rust SDK behavior.
-func (c *Client) mergeSubscribeRequest(modification *SubscribeRequest) {
+func (c *clientSubscription) mergeSubscribeRequest(modification *SubscribeRequest) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -618,7 +629,7 @@ func (c *Client) mergeSubscribeRequest(modification *SubscribeRequest) {
 }
 
 // updateRequestForReconnection updates the request with from_slot for reconnection
-func (c *Client) updateRequestForReconnection() {
+func (c *clientSubscription) updateRequestForReconnection() {
 	// Only use from_slot when replay is enabled
 	if !c.isReplayEnabled() {
 		c.originalRequest.FromSlot = nil
@@ -658,21 +669,23 @@ func (c *Client) updateRequestForReconnection() {
 }
 
 // connect establishes a gRPC connection
-func (c *Client) connect(ctx context.Context) error {
+func (c *clientSubscription) connect(ctx context.Context) (*grpc.ClientConn, error) {
 	c.cleanup()
 
 	target, opts, err := dialConfig(c.config)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	conn, err := grpc.DialContext(ctx, target, opts...)
 	if err != nil {
-		return fmt.Errorf("failed to dial: %w", err)
+		return nil, fmt.Errorf("failed to dial: %w", err)
 	}
 
+	c.mu.Lock()
 	c.conn = conn
-	return nil
+	c.mu.Unlock()
+	return conn, nil
 }
 
 // dialConfig resolves the dial target and gRPC dial options (TLS, keepalive,
@@ -808,17 +821,18 @@ func (c *Client) Unsubscribe() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	if c.cancel != nil {
-		c.cancel()
-		c.cancel = nil
+	if c.subscription != nil {
+		c.subscription.cancel()
+		c.subscription.cleanup()
+		c.subscription = nil
 	}
-
-	c.cleanup()
-	c.running = false
 }
 
 // cleanup closes connections and streams
-func (c *Client) cleanup() {
+func (c *clientSubscription) cleanup() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
 	// Signal write goroutine to stop
 	select {
 	case c.writeStopChan <- struct{}{}:
