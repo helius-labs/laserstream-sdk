@@ -638,6 +638,10 @@ impl StreamInner {
                     let Some(result) = result else { break };
                     match result {
                         Ok(raw_bytes) => {
+                            // Any message shows the connection works, including the pings and
+                            // internal slot updates below that are never forwarded to JS
+                            progress_flag.store(true, Ordering::SeqCst);
+
                             // Peek at protobuf wire format to classify message type without full decode
                             let update_type = peek_update_type(&raw_bytes);
 
@@ -677,7 +681,6 @@ impl StreamInner {
                                         }
 
                                         let bytes_wrapper = crate::SubscribeUpdateBytes(buf.into());
-                                        progress_flag.store(true, Ordering::SeqCst);
                                         let _status = ts_callback.call(Ok(bytes_wrapper), ThreadsafeFunctionCallMode::Blocking);
                                     }
                                     continue;
@@ -694,9 +697,7 @@ impl StreamInner {
                                     }
                                     let bytes_wrapper = crate::SubscribeUpdateBytes(raw_bytes);
                                     let status = ts_callback.call(Ok(bytes_wrapper), ThreadsafeFunctionCallMode::Blocking);
-                                    if status == napi::Status::Ok {
-                                        progress_flag.store(true, Ordering::SeqCst);
-                                    } else if status == napi::Status::Closing {
+                                    if status == napi::Status::Closing {
                                         continue;
                                     }
                                 }
@@ -706,7 +707,6 @@ impl StreamInner {
                                 // No prost decode or re-encode needed - just one memcpy.
                                 _ => {
                                     let bytes_wrapper = crate::SubscribeUpdateBytes(raw_bytes);
-                                    progress_flag.store(true, Ordering::SeqCst);
                                     let _status = ts_callback.call(Ok(bytes_wrapper), ThreadsafeFunctionCallMode::Blocking);
                                 }
                             }
