@@ -35,6 +35,58 @@ fn parse_token_accounts_mode(value: Option<String>) -> std::result::Result<Optio
     }
 }
 
+fn convert_cuckoo_filter(cuckoo: JsCuckooFilter) -> Result<CuckooFilter> {
+    let data = general_purpose::STANDARD
+        .decode(&cuckoo.data)
+        .map_err(|e| Error::new(Status::InvalidArg, format!("Invalid base64 cuckoo data: {}", e)))?;
+    let hash_seed = cuckoo
+        .hash_seed
+        .parse::<u64>()
+        .map_err(|e| Error::new(Status::InvalidArg, format!("Invalid cuckoo hash_seed: {}", e)))?;
+    Ok(CuckooFilter {
+        data,
+        bucket_count: cuckoo.bucket_count,
+        entries_per_bucket: cuckoo.entries_per_bucket,
+        fingerprint_bits: cuckoo.fingerprint_bits,
+        hash_seed,
+        hash_algorithm: cuckoo.hash_algorithm,
+    })
+}
+
+fn convert_transaction_filter(
+    filter: JsTransactionFilter,
+) -> Result<SubscribeRequestFilterTransactions> {
+    let mut yellowstone_filter = SubscribeRequestFilterTransactions::default();
+
+    yellowstone_filter.vote = filter.vote;
+    yellowstone_filter.failed = filter.failed;
+    yellowstone_filter.signature = filter.signature;
+
+    if let Some(account_include) = filter.account_include {
+        yellowstone_filter.account_include = account_include;
+    }
+
+    if let Some(account_exclude) = filter.account_exclude {
+        yellowstone_filter.account_exclude = account_exclude;
+    }
+
+    if let Some(account_required) = filter.account_required {
+        yellowstone_filter.account_required = account_required;
+    }
+
+    yellowstone_filter.token_accounts =
+        parse_token_accounts_mode(filter.token_accounts).map_err(Error::from_reason)?;
+
+    yellowstone_filter.match_mints = filter.match_mints.unwrap_or(false);
+
+    // Handle compressed account (cuckoo) filter — pass through bytes built client-side.
+    if let Some(cuckoo) = filter.cuckoo_account_include {
+        yellowstone_filter.cuckoo_account_include = Some(convert_cuckoo_filter(cuckoo)?);
+    }
+
+    Ok(yellowstone_filter)
+}
+
 use crate::stream::StreamInner;
 
 pub struct ClientInner {
@@ -352,18 +404,7 @@ impl ClientInner {
 
                 // Handle compressed account (cuckoo) filter — pass through bytes built client-side.
                 if let Some(cuckoo) = filter.cuckoo_accounts_filter {
-                    let data = general_purpose::STANDARD.decode(&cuckoo.data)
-                        .map_err(|e| Error::new(Status::InvalidArg, format!("Invalid base64 cuckoo data: {}", e)))?;
-                    let hash_seed = cuckoo.hash_seed.parse::<u64>()
-                        .map_err(|e| Error::new(Status::InvalidArg, format!("Invalid cuckoo hash_seed: {}", e)))?;
-                    yellowstone_filter.cuckoo_accounts_filter = Some(CuckooFilter {
-                        data,
-                        bucket_count: cuckoo.bucket_count,
-                        entries_per_bucket: cuckoo.entries_per_bucket,
-                        fingerprint_bits: cuckoo.fingerprint_bits,
-                        hash_seed,
-                        hash_algorithm: cuckoo.hash_algorithm,
-                    });
+                    yellowstone_filter.cuckoo_accounts_filter = Some(convert_cuckoo_filter(cuckoo)?);
                 }
 
                 accounts_map.insert(key, yellowstone_filter);
@@ -394,46 +435,7 @@ impl ClientInner {
         if let Some(transactions) = js_request.transactions {
             let mut transactions_map = HashMap::new();
             for (key, filter) in transactions {
-                let mut yellowstone_filter = SubscribeRequestFilterTransactions::default();
-                
-                yellowstone_filter.vote = filter.vote;
-                yellowstone_filter.failed = filter.failed;
-                yellowstone_filter.signature = filter.signature;
-                
-                if let Some(account_include) = filter.account_include {
-                    yellowstone_filter.account_include = account_include;
-                }
-                
-                if let Some(account_exclude) = filter.account_exclude {
-                    yellowstone_filter.account_exclude = account_exclude;
-                }
-                
-                if let Some(account_required) = filter.account_required {
-                    yellowstone_filter.account_required = account_required;
-                }
-
-                yellowstone_filter.token_accounts = parse_token_accounts_mode(filter.token_accounts)
-                    .map_err(Error::from_reason)?;
-
-                yellowstone_filter.match_mints = filter.match_mints.unwrap_or(false);
-
-                // Handle compressed account (cuckoo) filter — pass through bytes built client-side.
-                if let Some(cuckoo) = filter.cuckoo_account_include {
-                    let data = general_purpose::STANDARD.decode(&cuckoo.data)
-                        .map_err(|e| Error::new(Status::InvalidArg, format!("Invalid base64 cuckoo data: {}", e)))?;
-                    let hash_seed = cuckoo.hash_seed.parse::<u64>()
-                        .map_err(|e| Error::new(Status::InvalidArg, format!("Invalid cuckoo hash_seed: {}", e)))?;
-                    yellowstone_filter.cuckoo_account_include = Some(CuckooFilter {
-                        data,
-                        bucket_count: cuckoo.bucket_count,
-                        entries_per_bucket: cuckoo.entries_per_bucket,
-                        fingerprint_bits: cuckoo.fingerprint_bits,
-                        hash_seed,
-                        hash_algorithm: cuckoo.hash_algorithm,
-                    });
-                }
-
-                transactions_map.insert(key, yellowstone_filter);
+                transactions_map.insert(key, convert_transaction_filter(filter)?);
             }
             request.transactions = transactions_map;
         }
@@ -442,30 +444,7 @@ impl ClientInner {
         if let Some(transactions_status) = js_request.transactions_status {
             let mut transactions_status_map = HashMap::new();
             for (key, filter) in transactions_status {
-                let mut yellowstone_filter = SubscribeRequestFilterTransactions::default();
-
-                yellowstone_filter.vote = filter.vote;
-                yellowstone_filter.failed = filter.failed;
-                yellowstone_filter.signature = filter.signature;
-
-                if let Some(account_include) = filter.account_include {
-                    yellowstone_filter.account_include = account_include;
-                }
-
-                if let Some(account_exclude) = filter.account_exclude {
-                    yellowstone_filter.account_exclude = account_exclude;
-                }
-
-                if let Some(account_required) = filter.account_required {
-                    yellowstone_filter.account_required = account_required;
-                }
-
-                yellowstone_filter.token_accounts = parse_token_accounts_mode(filter.token_accounts)
-                    .map_err(Error::from_reason)?;
-
-                yellowstone_filter.match_mints = filter.match_mints.unwrap_or(false);
-
-                transactions_status_map.insert(key, yellowstone_filter);
+                transactions_status_map.insert(key, convert_transaction_filter(filter)?);
             }
             request.transactions_status = transactions_status_map;
         }
@@ -639,5 +618,102 @@ mod tests {
         assert_eq!(request.block_footer["with-certs"].include_certificates, Some(true));
         assert_eq!(request.block_footer["without-certs"].include_certificates, Some(false));
         assert_eq!(request.block_footer["null-certs"].include_certificates, None);
+    }
+
+    #[test]
+    fn convert_js_request_passes_cuckoo_account_include_on_transactions_and_transactions_status() {
+        let cuckoo_json = json!({
+            "data": "AQIDBA==",
+            "bucketCount": 16,
+            "entriesPerBucket": 4,
+            "fingerprintBits": 16,
+            "hashSeed": "12345678901234567890",
+            "hashAlgorithm": 1
+        });
+        let expected = Some(CuckooFilter {
+            data: vec![1, 2, 3, 4],
+            bucket_count: 16,
+            entries_per_bucket: 4,
+            fingerprint_bits: 16,
+            hash_seed: 12_345_678_901_234_567_890,
+            hash_algorithm: 1,
+        });
+
+        let js_request: JsSubscribeRequest = serde_json::from_value(json!({
+            "transactions": {
+                "tx-cuckoo": { "cuckooAccountInclude": cuckoo_json },
+                "tx-none": {}
+            },
+            "transactionsStatus": {
+                "status-cuckoo": { "cuckooAccountInclude": cuckoo_json },
+                "status-null": { "cuckooAccountInclude": null },
+                "status-none": {}
+            }
+        }))
+        .expect("deserialize request");
+
+        let request = test_client()
+            .convert_js_subscribe_request(js_request)
+            .expect("convert request");
+
+        assert_eq!(request.transactions["tx-cuckoo"].cuckoo_account_include, expected);
+        assert_eq!(request.transactions["tx-none"].cuckoo_account_include, None);
+        assert_eq!(
+            request.transactions_status["status-cuckoo"].cuckoo_account_include,
+            expected
+        );
+        assert_eq!(
+            request.transactions_status["status-null"].cuckoo_account_include,
+            None
+        );
+        assert_eq!(
+            request.transactions_status["status-none"].cuckoo_account_include,
+            None
+        );
+    }
+
+    #[test]
+    fn convert_js_request_rejects_invalid_cuckoo_on_transactions_status() {
+        let bad_base64: JsSubscribeRequest = serde_json::from_value(json!({
+            "transactionsStatus": {
+                "bad-data": {
+                    "cuckooAccountInclude": {
+                        "data": "!!!not-base64!!!",
+                        "bucketCount": 16,
+                        "entriesPerBucket": 4,
+                        "fingerprintBits": 16,
+                        "hashSeed": "42",
+                        "hashAlgorithm": 1
+                    }
+                }
+            }
+        }))
+        .expect("deserialize bad base64");
+
+        let err = test_client()
+            .convert_js_subscribe_request(bad_base64)
+            .expect_err("invalid base64 must fail");
+        assert!(err.reason.contains("Invalid base64 cuckoo data"));
+
+        let bad_seed: JsSubscribeRequest = serde_json::from_value(json!({
+            "transactionsStatus": {
+                "bad-seed": {
+                    "cuckooAccountInclude": {
+                        "data": "AQIDBA==",
+                        "bucketCount": 16,
+                        "entriesPerBucket": 4,
+                        "fingerprintBits": 16,
+                        "hashSeed": "not-a-u64",
+                        "hashAlgorithm": 1
+                    }
+                }
+            }
+        }))
+        .expect("deserialize bad seed");
+
+        let err = test_client()
+            .convert_js_subscribe_request(bad_seed)
+            .expect_err("invalid hash_seed must fail");
+        assert!(err.reason.contains("Invalid cuckoo hash_seed"));
     }
 }
