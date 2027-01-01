@@ -500,6 +500,10 @@ func (c *Client) handleStream(ctx context.Context, stream pb.Geyser_SubscribeCli
 			return fmt.Errorf("stream error: %w", err)
 		}
 
+		// Any message shows the connection works, including the pings and internal slot
+		// updates below that are never forwarded to the user
+		atomic.StoreUint64(&c.madeProgress, 1)
+
 		// Handle ping/pong for connection health
 		if pingUpdate, ok := resp.UpdateOneof.(*pb.SubscribeUpdate_Ping); ok {
 			if pingUpdate.Ping != nil {
@@ -558,9 +562,6 @@ func (c *Client) handleStream(ctx context.Context, stream pb.Geyser_SubscribeCli
 			}
 			resp.Filters = cleanedFilters
 		}
-
-		// Mark that at least one message was forwarded in this session
-		atomic.StoreUint64(&c.madeProgress, 1)
 
 		// Forward to user callback
 		if c.dataCallback != nil {
